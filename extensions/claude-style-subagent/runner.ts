@@ -791,6 +791,36 @@ class SdkSubagentRun implements ManagedSubagentRun {
 // (see `sessionFile`), so we deliberately omit transcript/render buffers here.
 type PersistedRunRecord = Omit<RunSnapshot, "transcriptPreview" | "renderEvents">;
 
+/**
+ * Persisted records are only ever loaded from an instance that is no longer
+ * running, and subagent sessions live INSIDE that process. So anything a claimed
+ * file still describes as executing died with its owner: it cannot resume, emit
+ * events, or answer a pending dialog.
+ *
+ * Restoring such a record verbatim leaves a phantom subagent in the dock: it
+ * reports `running` forever, is counted as active work, never notifies, and
+ * cannot be prompted (it is history). Its execution state is therefore
+ * reconciled to a terminated run — the transcript is still on disk, so it stays
+ * revivable like any other killed run.
+ */
+export function reconcileAbandonedRecord(record: PersistedRunRecord): PersistedRunRecord {
+  const wasExecuting = record.status === "starting"
+    || record.status === "running"
+    || record.status === "needs_attention"
+    || record.isStreaming === true
+    || (record.pendingMessageCount ?? 0) > 0
+    || (record.pendingUiRequests?.length ?? 0) > 0;
+  if (!wasExecuting) return record;
+  return {
+    ...record,
+    status: "killed",
+    isStreaming: false,
+    pendingMessageCount: 0,
+    pendingUiRequests: [],
+    lastError: record.lastError ?? "interrupted: owning pi instance exited while this subagent was still running",
+  };
+}
+
 class PersistedSubagentRun implements ManagedSubagentRun {
   readonly id: string;
   readonly agent: AgentConfig;
@@ -802,8 +832,10 @@ class PersistedSubagentRun implements ManagedSubagentRun {
   lastError?: string;
   readonly transcript: string[];
   private readonly snapshotData: RunSnapshot;
+  private readonly onChange?: () => void;
 
-  constructor(record: PersistedRunRecord) {
+  constructor(record: PersistedRunRecord, onChange?: () => void) {
+    this.onChange = onChange;
     this.id = record.id;
     this.agent = {
       name: record.agent,
@@ -832,7 +864,27 @@ class PersistedSubagentRun implements ManagedSubagentRun {
   async abort(): Promise<RpcEvent> { return { success: false, error: "restored history cannot be aborted" }; }
   async refreshState(): Promise<RunSnapshot> { return this.snapshot(); }
   async getLastAssistantText(): Promise<string | undefined> { return this.lastAssistantText; }
-  kill(): void { /* persisted history is already inactive */ }
+
+  /**
+   * There is no process to signal, but a record restored from disk can still
+   * carry a non-terminal status (an instance that died before it could write the
+   * final state). Killing it therefore has to actually terminate the record:
+   * otherwise `kill` reports success while the dock keeps showing the run as it
+   * was, with no way for the user to clear it.
+   */
+  kill(reason = "killed while restored from history"): void {
+    if (this.status === "killed" || this.status === "error" || this.status === "exited") return;
+    this.status = "killed";
+    this.snapshotData.status = "killed";
+    this.snapshotData.isStreaming = false;
+    this.snapshotData.pendingMessageCount = 0;
+    this.snapshotData.pendingUiRequests = [];
+    if (!this.lastError) {
+      this.lastError = reason;
+      this.snapshotData.lastError = reason;
+    }
+    this.onChange?.();
+  }
 
   snapshot(): RunSnapshot {
     return {
@@ -867,13 +919,18 @@ export class SubagentRegistry {
   configurePersistence(cwd: string, options?: InstanceStoreOptions): void {
     // Re-configuring (a replaced session, or a second harness in one process)
     // must not leave the previous heartbeat running.
+    const previousOwnerId = this.store?.ownerId;
     this.store?.dispose();
-    const store = new InstanceStore<PersistedRunRecord>(cwd, options);
+    // One process keeps ONE identity across re-configuration: a fresh ownerId
+    // would strand the previous file (its pid is this very live process, so no
+    // one may claim it) and break the session-file locks this process already
+    // holds under the old identity.
+    const store = new InstanceStore<PersistedRunRecord>(cwd, { ...options, ownerId: options?.ownerId ?? previousOwnerId });
     if (!store.ensureDirs()) return;
     this.store = store;
     for (const record of store.claimAbandonedRuns()) {
       if (!record?.id || this.runs.has(record.id)) continue;
-      this.runs.set(record.id, new PersistedSubagentRun(record));
+      this.runs.set(record.id, new PersistedSubagentRun(reconcileAbandonedRecord(record), this.notifyChange));
     }
     store.startHeartbeat();
     this.persistNow();
