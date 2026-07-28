@@ -42,6 +42,7 @@
     "test:cli": "vitest --run test/cli",
     "test:coverage": "vitest --run --coverage",
     "check:pack": "node scripts/check-pack.mjs",
+    "verify:phantom-run": "node scripts/verify-phantom-run.mjs extensions/claude-style-subagent/index.ts",
     "gate": "npm run check && npm test && npm run check:pack"
   },
   "peerDependencies": {

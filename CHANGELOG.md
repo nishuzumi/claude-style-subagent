@@ -5,6 +5,7 @@
 - Fix a subagent that was interrupted by its Pi instance exiting mid-stream being restored as `running`: it stayed in the dock forever, counted as active work, never notified, and could not be prompted. Interrupted runs are now restored as terminated (revivable) with an `interrupted` reason.
 - Fix an instance locking itself out of its own subagent session files after the session was replaced (e.g. after compaction), which reported the run as "held by another live pi instance" that was really itself and made foreground switching into it impossible.
 - Keep one persistence identity per Pi process across re-configuration, so a replaced session no longer strands its previous instance file.
+- Add an interactive regression test that recovers a subagent left behind by a crashed instance, plus `npm run verify:phantom-run` which reproduces the crash end to end with two real Pi processes.
 
 ## 0.1.2 — 2026-07-28
 
