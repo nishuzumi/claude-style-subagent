@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.2 — 2026-07-28
 
 - Fix concurrent Pi instances in one directory interfering through the shared `runs.json`: instances listed each other's subagents, overwrote each other's state on every change, cleaned up each other's history, and could revive a run another instance still had live, appending two conversations into one session transcript.
 - Scope persisted state per Pi instance, with takeover of instances that are no longer running (dead pid or stopped heartbeat) so restart history is preserved, and atomic claiming so two instances starting at once cannot claim the same history.
