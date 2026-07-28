@@ -260,6 +260,18 @@ describe("SessionFileLock", () => {
     expect(again.lockPath).toBe(first.lockPath);
   });
 
+  it("is re-entrant for the same process even after its ownerId changed", () => {
+    // A replaced session re-configures persistence, which used to mint a new
+    // ownerId; the process must not lock itself out of its own session file.
+    const first = SessionFileLock.acquire(sessionFile, "owner-before-reconfigure", { pid: 100, isProcessAlive: () => true });
+    const again = SessionFileLock.acquire(sessionFile, "owner-after-reconfigure", { pid: 100, isProcessAlive: () => true });
+    expect(again.lockPath).toBe(first.lockPath);
+
+    // Releasing still frees the file for the next instance.
+    again.release();
+    expect(existsSync(again.lockPath)).toBe(false);
+  });
+
   it("releases its own lock and leaves a stolen one alone", () => {
     const first = SessionFileLock.acquire(sessionFile, "owner-a", { pid: 100, isProcessAlive: () => true });
     SessionFileLock.acquire(sessionFile, "owner-b", { pid: 200, isProcessAlive: (pid) => pid === 200 });
@@ -289,9 +301,10 @@ describe("live runs hold their session file", () => {
 
       const lockPath = `${run.sessionFile}.lock`;
       expect(existsSync(lockPath)).toBe(true);
-      // A second instance must not be able to take the transcript.
-      expect(() => SessionFileLock.acquire(run.sessionFile!, "other-instance", { isProcessAlive: () => true }))
+      // A second instance (another live process) must not take the transcript.
+      expect(() => SessionFileLock.acquire(run.sessionFile!, "other-instance", { pid: 999_999, isProcessAlive: () => true }))
         .toThrow(/held by another live pi instance/);
+      expect(existsSync(lockPath)).toBe(true);
 
       await harness.callSubagent({ action: "kill", id: run.id });
       expect(existsSync(lockPath)).toBe(false);
@@ -376,6 +389,50 @@ describe("SubagentRegistry persistence scoping", () => {
 
     const peer = JSON.parse(readFileSync(join(instancesDirFor(projectDir), "live-peer.json"), "utf8"));
     expect(peer.runs.map((run: TestRun) => run.id)).toEqual(["peer-run"]);
+  });
+
+  it("restores an interrupted run as terminated instead of a phantom running subagent", () => {
+    writeForeignOwner({
+      ownerId: "crashed-mid-stream",
+      pid: 4242,
+      runs: [{
+        ...persistedRecord("interrupted-run"),
+        status: "running",
+        isStreaming: true,
+        pendingMessageCount: 2,
+      }] as never,
+    });
+
+    const registry = new SubagentRegistry();
+    registry.configurePersistence(projectDir, { ownerId: "mine", pid: 100, isProcessAlive: (pid) => pid === 100 });
+    try {
+      const [run] = registry.list();
+      expect(run.id).toBe("interrupted-run");
+      expect(run.status).toBe("killed");
+      expect(run.isStreaming).toBe(false);
+      expect(run.pendingMessageCount).toBe(0);
+      expect(run.lastError).toMatch(/interrupted/);
+    } finally {
+      registry.dispose();
+    }
+  });
+
+  it("keeps one identity when persistence is re-configured, leaving no stranded file", () => {
+    writeForeignOwner({ ownerId: "crashed", pid: 4242, runs: [persistedRecord("carried-over")] as never });
+
+    const registry = new SubagentRegistry();
+    const configure = () => registry.configurePersistence(projectDir, { pid: 100, isProcessAlive: (pid) => pid === 100 });
+    configure();
+    const firstOwnerId = registry.ownerId;
+    // A replaced session (e.g. after compaction) fires session_start again.
+    configure();
+    try {
+      expect(registry.ownerId).toBe(firstOwnerId);
+      expect(ownerFilesOnDisk()).toEqual([`${firstOwnerId}.json`]);
+      expect(registry.list().map((run) => run.id)).toEqual(["carried-over"]);
+    } finally {
+      registry.dispose();
+    }
   });
 
   it("carries history across a restart chain of instances", () => {

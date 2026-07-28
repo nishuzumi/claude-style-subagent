@@ -374,9 +374,14 @@ export class SessionFileLock {
       }
 
       const holder = SessionFileLock.readHolder(lockPath);
-      // Re-entrant for this very instance: a lock we already hold is not a conflict.
-      if (holder && holder.pid === pid && holder.ownerId === ownerId) {
-        return new SessionFileLock(lockPath, ownerId);
+      // Re-entrant for this very process: one pid is one pi instance, so a lock
+      // this process already holds is never a conflict — not even when it was
+      // taken under an earlier ownerId (persistence is re-configured whenever the
+      // session is replaced, e.g. after a compaction). Comparing ownerId too
+      // would make an instance lock itself out of reviving its own run, and
+      // report it as "held by another live pi instance" that is really itself.
+      if (holder && holder.pid === pid) {
+        return new SessionFileLock(lockPath, holder.ownerId);
       }
       if (holder && isAlive(holder.pid)) {
         throw new Error(

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.3 — 2026-07-28
+
+- Fix a subagent that was interrupted by its Pi instance exiting mid-stream being restored as `running`: it stayed in the dock forever, counted as active work, never notified, and could not be prompted. Interrupted runs are now restored as terminated (revivable) with an `interrupted` reason.
+- Fix an instance locking itself out of its own subagent session files after the session was replaced (e.g. after compaction), which reported the run as "held by another live pi instance" that was really itself and made foreground switching into it impossible.
+- Keep one persistence identity per Pi process across re-configuration, so a replaced session no longer strands its previous instance file.
+
 ## 0.1.2 — 2026-07-28
 
 - Fix concurrent Pi instances in one directory interfering through the shared `runs.json`: instances listed each other's subagents, overwrote each other's state on every change, cleaned up each other's history, and could revive a run another instance still had live, appending two conversations into one session transcript.
