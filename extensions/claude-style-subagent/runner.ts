@@ -832,8 +832,10 @@ class PersistedSubagentRun implements ManagedSubagentRun {
   lastError?: string;
   readonly transcript: string[];
   private readonly snapshotData: RunSnapshot;
+  private readonly onChange?: () => void;
 
-  constructor(record: PersistedRunRecord) {
+  constructor(record: PersistedRunRecord, onChange?: () => void) {
+    this.onChange = onChange;
     this.id = record.id;
     this.agent = {
       name: record.agent,
@@ -862,7 +864,27 @@ class PersistedSubagentRun implements ManagedSubagentRun {
   async abort(): Promise<RpcEvent> { return { success: false, error: "restored history cannot be aborted" }; }
   async refreshState(): Promise<RunSnapshot> { return this.snapshot(); }
   async getLastAssistantText(): Promise<string | undefined> { return this.lastAssistantText; }
-  kill(): void { /* persisted history is already inactive */ }
+
+  /**
+   * There is no process to signal, but a record restored from disk can still
+   * carry a non-terminal status (an instance that died before it could write the
+   * final state). Killing it therefore has to actually terminate the record:
+   * otherwise `kill` reports success while the dock keeps showing the run as it
+   * was, with no way for the user to clear it.
+   */
+  kill(reason = "killed while restored from history"): void {
+    if (this.status === "killed" || this.status === "error" || this.status === "exited") return;
+    this.status = "killed";
+    this.snapshotData.status = "killed";
+    this.snapshotData.isStreaming = false;
+    this.snapshotData.pendingMessageCount = 0;
+    this.snapshotData.pendingUiRequests = [];
+    if (!this.lastError) {
+      this.lastError = reason;
+      this.snapshotData.lastError = reason;
+    }
+    this.onChange?.();
+  }
 
   snapshot(): RunSnapshot {
     return {
@@ -908,7 +930,7 @@ export class SubagentRegistry {
     this.store = store;
     for (const record of store.claimAbandonedRuns()) {
       if (!record?.id || this.runs.has(record.id)) continue;
-      this.runs.set(record.id, new PersistedSubagentRun(reconcileAbandonedRecord(record)));
+      this.runs.set(record.id, new PersistedSubagentRun(reconcileAbandonedRecord(record), this.notifyChange));
     }
     store.startHeartbeat();
     this.persistNow();

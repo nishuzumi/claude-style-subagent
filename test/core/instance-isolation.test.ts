@@ -417,6 +417,30 @@ describe("SubagentRegistry persistence scoping", () => {
     }
   });
 
+  it("lets the user kill a restored run whose status is stale", () => {
+    // Defensive: even if a non-terminal status ever reaches the dock, `kill`
+    // must clear it instead of reporting success and changing nothing.
+    writeForeignOwner({
+      ownerId: "crashed-mid-stream",
+      pid: 4242,
+      runs: [{ ...persistedRecord("stuck-run"), status: "idle", turns: 0 }] as never,
+    });
+
+    const registry = new SubagentRegistry();
+    registry.configurePersistence(projectDir, { ownerId: "mine", pid: 100, isProcessAlive: (pid) => pid === 100 });
+    try {
+      registry.get("stuck-run")!.kill("killed by agents tool");
+      const [run] = registry.list();
+      expect(run.status).toBe("killed");
+      expect(run.lastError).toBe("killed by agents tool");
+      // The change is persisted, so a restart does not resurrect the old status.
+      const own = JSON.parse(readFileSync(join(instancesDirFor(projectDir), "mine.json"), "utf8"));
+      expect(own.runs[0].status).toBe("killed");
+    } finally {
+      registry.dispose();
+    }
+  });
+
   it("keeps one identity when persistence is re-configured, leaving no stranded file", () => {
     writeForeignOwner({ ownerId: "crashed", pid: 4242, runs: [persistedRecord("carried-over")] as never });
 
