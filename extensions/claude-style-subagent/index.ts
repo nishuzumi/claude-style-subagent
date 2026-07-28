@@ -507,9 +507,11 @@ export default async function (pi: ExtensionAPI) {
     // A child (subagent) session shutting down must NOT tear down the shared
     // registry or kill the whole fleet.
     if (isChildSession(ctx)) return;
-    // Suppress completion notifications for the killAll below during shutdown.
+    // Suppress completion notifications for the teardown below during shutdown.
     notifyReady = false;
-    registry.killAll("parent pi session shutdown");
+    // dispose (not killAll) also releases this instance's ownership of its
+    // persisted history, so the next pi instance here can claim it immediately.
+    registry.dispose("parent pi session shutdown");
   });
 
   pi.registerTool({

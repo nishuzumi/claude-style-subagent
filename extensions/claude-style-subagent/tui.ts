@@ -308,7 +308,7 @@ type PopupEntry = { kind: "main" } | { kind: "run"; run: RunSnapshot; live: bool
  * Management panel (/agents). Replaces the editor slot (non-overlay): the
  * chat history stays visible above, the input area becomes the manager until
  * it closes. Shows current runs by default; `h` toggles history (finished +
- * runs restored from runs.json). Abort/kill/cleanup are handled in place;
+ * runs restored from this instance's persisted state). Abort/kill/cleanup are handled in place;
  * enter resolves with a foreground switch request.
  */
 class SubagentPopup implements Component {
