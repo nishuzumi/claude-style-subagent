@@ -235,6 +235,14 @@ The registry writes lightweight per-project metadata under Pi's agent configurat
 
 A killed or restored history row with a valid session file can be revived under the same run id and receive new turns. Running children are still in-process: parent session shutdown stops them, and active execution is not resumed automatically after restarting Pi.
 
+### Multiple Pi instances in one directory
+
+Each top-level Pi instance owns its own state file under `<project dir>/instances/<ownerId>.json`, and only ever loads its own runs. Two instances open on the same directory therefore do not list, overwrite, clean up, or revive each other's subagents.
+
+History still survives a restart: a starting instance takes over the state of instances that are no longer running, detected by a dead pid or a heartbeat that stopped. A clean shutdown releases ownership immediately, so the next instance picks the history up without waiting. Takeover renames the file before reading it, so two instances starting at once cannot both claim the same history.
+
+As a final safeguard, every live run holds a lock file next to its session file. Even if liveness were misjudged, a second instance cannot open a session file that a living process still holds — it fails with an explicit error instead of appending two conversations into one transcript.
+
 ## Boundaries
 
 `claude-style-subagent` does not:

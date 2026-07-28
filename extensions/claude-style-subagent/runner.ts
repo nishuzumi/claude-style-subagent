@@ -14,6 +14,12 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { AgentConfig } from "./agents.ts";
+import {
+  InstanceStore,
+  SessionFileLock,
+  sessionsDirFor,
+  type InstanceStoreOptions,
+} from "./persistence.ts";
 import type { ForegroundAgentsApi, RuntimePatchedAgentSession } from "./runtime-types.ts";
 
 export type RunStatus = "starting" | "idle" | "running" | "needs_attention" | "exited" | "killed" | "error";
@@ -74,6 +80,12 @@ export interface SpawnRunOptions {
   id?: string;
   /** Resume an existing session file instead of creating a fresh session. */
   resumeSessionFile?: string;
+  /**
+   * Identity of the owning pi instance. When set, the run takes an exclusive
+   * lock on its session file so a second instance cannot write the same
+   * transcript. Omitted when persistence is not configured.
+   */
+  ownerId?: string;
 }
 
 export interface RunSnapshot {
@@ -339,6 +351,8 @@ class SdkSubagentRun implements ManagedSubagentRun {
   private pendingUiRequests = new Map<string, PendingUiRequestInternal>();
   private runtime?: AgentSessionRuntime;
   private session?: RuntimePatchedAgentSession;
+  private sessionLock?: SessionFileLock;
+  private readonly ownerId?: string;
   private detachFromHost?: () => void;
   private unsubscribe?: () => void;
   private onChange: () => void;
@@ -353,6 +367,7 @@ class SdkSubagentRun implements ManagedSubagentRun {
     this.model = options.model ?? options.agent.model;
     this.sessionName = options.name;
     this.depth = options.depth ?? 1;
+    this.ownerId = options.ownerId;
   }
 
   static async spawn(options: SpawnRunOptions): Promise<SdkSubagentRun> {
@@ -415,6 +430,11 @@ class SdkSubagentRun implements ManagedSubagentRun {
       };
     };
 
+    // Claim the transcript BEFORE opening it: a resumed session file may still
+    // be held by another live pi instance, and by the time the session manager
+    // has it open both would be appending to the same JSONL.
+    if (options.resumeSessionFile) this.lockSessionFile(options.resumeSessionFile);
+
     const sessionManager = options.resumeSessionFile
       ? SessionManager.open(options.resumeSessionFile, options.sessionDir, options.cwd)
       : options.noSession
@@ -426,6 +446,20 @@ class SdkSubagentRun implements ManagedSubagentRun {
       sessionManager,
     });
     this.session = this.runtime.session as RuntimePatchedAgentSession;
+
+    // Claim the transcript before anything binds to it. A fresh session file is
+    // uniquely named so this only ever fails when another live instance really
+    // does hold it; tear the runtime down rather than leaving it orphaned.
+    try {
+      if (this.session.sessionFile) this.lockSessionFile(this.session.sessionFile);
+    } catch (error) {
+      this.session.dispose();
+      const runtime = this.runtime;
+      this.session = undefined;
+      this.runtime = undefined;
+      await runtime.dispose().catch(() => undefined);
+      throw error;
+    }
 
     // Headless fallback context. Also reused as the dormant-UI delegate when the
     // host adopts this session: dialogs raised while backgrounded become pending
@@ -474,6 +508,16 @@ class SdkSubagentRun implements ManagedSubagentRun {
     this.status = "idle";
     this.unsubscribe = this.session.subscribe((event) => this.applyEvent(event as RpcEvent));
     this.notifyChange();
+  }
+
+  /**
+   * Hold the session file for as long as this run lives. Skipped when the parent
+   * has no persistence identity: without a shared registry file on disk no other
+   * instance can reach this run in the first place.
+   */
+  private lockSessionFile(sessionFile: string): void {
+    if (!this.ownerId || this.sessionLock) return;
+    this.sessionLock = SessionFileLock.acquire(sessionFile, this.ownerId);
   }
 
   private createUiContext(): ExtensionUIContext {
@@ -599,6 +643,10 @@ class SdkSubagentRun implements ManagedSubagentRun {
     this.unsubscribe?.();
     this.session?.dispose();
     this.runtime?.dispose().catch(() => undefined);
+    // Released only after dispose, so the transcript is never unlocked while
+    // this session could still write to it.
+    try { this.sessionLock?.release(); } catch { /* lock file may already be gone */ }
+    this.sessionLock = undefined;
     this.notifyChange();
   }
 
@@ -798,47 +846,52 @@ class PersistedSubagentRun implements ManagedSubagentRun {
   }
 }
 
-// Per-project state lives under Pi's agent config dir, never in the project
-// itself. The cwd is encoded with the same convention pi uses for
-// its own per-project session directories (session-manager.ts).
-function encodeCwdDirName(cwd: string): string {
-  const resolved = path.resolve(cwd);
-  return `--${resolved.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--`;
-}
-
-function defaultPersistenceDir(cwd: string): string {
-  // Preserve the pre-rename directory so existing run history remains visible.
-  return path.join(getAgentDir(), "subagent-plus", encodeCwdDirName(cwd));
-}
-
 export function defaultSubagentSessionDir(cwd: string): string {
-  return path.join(defaultPersistenceDir(cwd), "sessions");
+  return sessionsDirFor(cwd);
 }
 
 export class SubagentRegistry {
   private runs = new Map<string, ManagedSubagentRun>();
   private listeners = new Set<() => void>();
-  private persistenceFile?: string;
+  private store?: InstanceStore<PersistedRunRecord>;
   private suppressPersistence = false;
 
-  configurePersistence(cwd: string): void {
-    const dir = defaultPersistenceDir(cwd);
-    this.persistenceFile = path.join(dir, "runs.json");
-    try {
-      fs.mkdirSync(dir, { recursive: true });
-      fs.mkdirSync(defaultSubagentSessionDir(cwd), { recursive: true });
-    } catch { return; }
-    this.restorePersistedRuns();
+  /**
+   * Bind this registry to its own slice of on-disk state. Only the primary
+   * (top-level) session calls this, once per pi instance.
+   *
+   * Runs left behind by instances that are no longer running are taken over here,
+   * which is what makes a restarted pi find its history again; runs belonging to
+   * a concurrently live instance are deliberately never loaded.
+   */
+  configurePersistence(cwd: string, options?: InstanceStoreOptions): void {
+    // Re-configuring (a replaced session, or a second harness in one process)
+    // must not leave the previous heartbeat running.
+    this.store?.dispose();
+    const store = new InstanceStore<PersistedRunRecord>(cwd, options);
+    if (!store.ensureDirs()) return;
+    this.store = store;
+    for (const record of store.claimAbandonedRuns()) {
+      if (!record?.id || this.runs.has(record.id)) continue;
+      this.runs.set(record.id, new PersistedSubagentRun(record));
+    }
+    store.startHeartbeat();
     this.persistNow();
   }
 
+  /** Identity of the owning pi instance, once persistence is configured. */
+  get ownerId(): string | undefined {
+    return this.store?.ownerId;
+  }
+
   persistNow(): void {
-    if (!this.persistenceFile || this.suppressPersistence) return;
-    // runs.json stores only lightweight state metadata. The full conversation
-    // lives in each run's session file (`sessionFile`), so we drop the transcript
-    // and render-event buffers here to avoid duplicating the conversation and to
-    // keep this file small (it is rewritten on every change). We keep a single
-    // clamped `lastAssistantText` as a quick at-a-glance result summary.
+    if (!this.store || this.suppressPersistence) return;
+    // The instance file stores only lightweight state metadata. The full
+    // conversation lives in each run's session file (`sessionFile`), so we drop
+    // the transcript and render-event buffers here to avoid duplicating the
+    // conversation and to keep this file small (it is rewritten on every
+    // change). We keep a single clamped `lastAssistantText` as a quick
+    // at-a-glance result summary.
     const MAX_SUMMARY_TEXT = 2_000;
     const records: PersistedRunRecord[] = Array.from(this.runs.values()).map((run) => {
       const { transcriptPreview: _preview, renderEvents: _events, ...state } = run.snapshot();
@@ -847,26 +900,7 @@ export class SubagentRegistry {
       }
       return state;
     });
-    try {
-      fs.mkdirSync(path.dirname(this.persistenceFile), { recursive: true });
-      fs.writeFileSync(this.persistenceFile, JSON.stringify({ version: 1, updatedAt: Date.now(), runs: records }, null, 2));
-    } catch {
-      // Persistence must not break subagent control.
-    }
-  }
-
-  private restorePersistedRuns(): void {
-    if (!this.persistenceFile || !fs.existsSync(this.persistenceFile)) return;
-    try {
-      const parsed = JSON.parse(fs.readFileSync(this.persistenceFile, "utf8"));
-      const records = Array.isArray(parsed?.runs) ? parsed.runs as PersistedRunRecord[] : [];
-      for (const record of records) {
-        if (!record?.id || this.runs.has(record.id)) continue;
-        this.runs.set(record.id, new PersistedSubagentRun(record));
-      }
-    } catch {
-      // Ignore corrupt persistence; future writes will replace it.
-    }
+    this.store.save(records);
   }
 
   onChange(listener: () => void): () => void {
@@ -912,6 +946,7 @@ export class SubagentRegistry {
       id: existing.id,
       depth: 1,
       adopt: options.adopt,
+      ownerId: this.store?.ownerId,
       onChange: this.notifyChange,
     });
     this.runs.set(run.id, run);
@@ -926,7 +961,12 @@ export class SubagentRegistry {
     if (sessionDir) {
       try { fs.mkdirSync(sessionDir, { recursive: true }); } catch { /* best effort */ }
     }
-    const run = await SdkSubagentRun.spawn({ ...options, sessionDir, onChange: this.notifyChange });
+    const run = await SdkSubagentRun.spawn({
+      ...options,
+      sessionDir,
+      ownerId: options.ownerId ?? this.store?.ownerId,
+      onChange: this.notifyChange,
+    });
     this.runs.set(run.id, run);
     this.notifyChange();
     return run;
@@ -972,5 +1012,15 @@ export class SubagentRegistry {
     } finally {
       this.suppressPersistence = false;
     }
+  }
+
+  /**
+   * Shut this instance down: stop the fleet, then hand its history over so the
+   * next pi instance in this directory can claim it right away instead of
+   * waiting for the heartbeat to go stale.
+   */
+  dispose(reason = "parent session shutdown"): void {
+    this.killAll(reason);
+    this.store?.release();
   }
 }
