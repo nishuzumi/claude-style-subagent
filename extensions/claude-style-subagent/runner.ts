@@ -407,9 +407,9 @@ class SdkSubagentRun implements ManagedSubagentRun {
       const modelName = options.model ?? options.agent.model;
       if (modelName) {
         const [provider, ...rest] = modelName.split("/");
-        if (provider && rest.length > 0) model = services.modelRegistry.find(provider, rest.join("/"));
+        if (provider && rest.length > 0) model = services.modelRuntime.getModel(provider, rest.join("/"));
         if (!model) {
-          for (const candidate of services.modelRegistry.getAvailable()) {
+          for (const candidate of services.modelRuntime.getModels()) {
             if (candidate.id === modelName || `${candidate.provider}/${candidate.id}` === modelName) { model = candidate; break; }
           }
         }

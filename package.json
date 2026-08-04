@@ -1,6 +1,6 @@
 {
   "name": "claude-style-subagent",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "Claude Code-style, controllable Pi subagents with a live TUI dock, foreground switching, persistence, and steering.",
   "homepage": "https://github.com/nishuzumi/claude-style-subagent#readme",
   "bugs": {
@@ -56,10 +56,10 @@
     "node": ">=22.19.0"
   },
   "devDependencies": {
-    "@earendil-works/pi-agent-core": "0.80.6",
-    "@earendil-works/pi-ai": "0.80.6",
-    "@earendil-works/pi-coding-agent": "0.80.6",
-    "@earendil-works/pi-tui": "0.80.6",
+    "@earendil-works/pi-agent-core": "^0.83.0",
+    "@earendil-works/pi-ai": "^0.83.0",
+    "@earendil-works/pi-coding-agent": "^0.83.0",
+    "@earendil-works/pi-tui": "^0.83.0",
     "@types/node": "^26.1.1",
     "@vitest/coverage-v8": "4.1.9",
     "@xterm/headless": "5.5.0",

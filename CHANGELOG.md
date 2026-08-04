@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.4 — 2026-08-04
+
+- Fix every `agents action=spawn` with a provider-qualified model failing with `Cannot read properties of undefined (reading 'find')`: Pi replaced the services-level `ModelRegistry` with `ModelRuntime`, so model resolution now uses `services.modelRuntime.getModel()` and `getModels()`.
+- Require Pi 0.83.0 for development and testing, so the model-resolution path is covered against the API the extension actually runs on.
+- Add a regression test that spawns with a model override distinct from the session default and asserts the child runs on the overridden model.
+
 ## 0.1.3 — 2026-07-28
 
 - Fix a subagent that was interrupted by its Pi instance exiting mid-stream being restored as `running`: it stayed in the dock forever, counted as active work, never notified, and could not be prompted. Interrupted runs are now restored as terminated (revivable) with an `interrupted` reason.

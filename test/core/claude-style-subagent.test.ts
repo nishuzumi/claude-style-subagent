@@ -10,6 +10,7 @@ type RunDetails = {
     id: string;
     status: string;
     turns: number;
+    model?: string;
     lastAssistantText?: string;
     pendingUiRequests?: Array<{ id: string; method: string }>;
   };
@@ -98,6 +99,23 @@ describe.sequential("agents tool through a real AgentSession", () => {
     expect(run.lastAssistantText).toBe("CHILD_REPLY:hello-child");
     expect(toolText(result)).toContain(`Spawned ${run.id}`);
     expect(toolText(result)).toContain("status=complete");
+  });
+
+  it("resolves a provider-qualified model override instead of the session default", async () => {
+    const result = await harness.callSubagent({
+      action: "spawn",
+      agent: "echo",
+      model: "faux/faux-2",
+      task: "model-override",
+      wait: true,
+      waitSeconds: 5,
+      noSession: true,
+    });
+    const { run } = result.details as RunDetails;
+
+    expect(run.status).toBe("idle");
+    expect(run.model).toContain("faux-2");
+    await harness.callSubagent({ action: "kill", id: run.id });
   });
 
   it("delivers a one-shot completion notification to the main session", async () => {

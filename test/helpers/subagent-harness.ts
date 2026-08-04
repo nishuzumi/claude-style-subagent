@@ -17,7 +17,6 @@ import {
   type ToolResultMessage,
 } from "@earendil-works/pi-ai";
 import {
-  AuthStorage,
   createAgentSessionFromServices,
   createAgentSessionRuntime,
   createAgentSessionServices,
@@ -198,7 +197,7 @@ export default function (pi: ExtensionAPI) {
   const faux = fauxProvider({
     provider: "faux",
     api: "faux",
-    models: [{ id: "faux-1", reasoning: false }],
+    models: [{ id: "faux-1", reasoning: false }, { id: "faux-2", reasoning: false }],
     tokensPerSecond: ${JSON.stringify(options.tokensPerSecond)},
     tokenSize: ${JSON.stringify(options.tokenSize)},
   });
@@ -212,6 +211,14 @@ export default function (pi: ExtensionAPI) {
     models: [{
       id: "faux-1",
       name: "Faux Model",
+      reasoning: false,
+      input: ["text"],
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      contextWindow: 100000,
+      maxTokens: 4096,
+    }, {
+      id: "faux-2",
+      name: "Faux Model Two",
       reasoning: false,
       input: ["text"],
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -267,8 +274,6 @@ export async function createSubagentHarness(options: SubagentHarnessOptions = {}
   process.argv[1] = codingAgentCli;
   if (options.singleShot) process.argv.push("--mode=json");
 
-  const authStorage = AuthStorage.inMemory();
-  authStorage.setRuntimeApiKey("faux", "faux-key");
   const settingsManager = SettingsManager.inMemory(
     { quietStartup: true, theme: "dark" },
     { projectTrusted: options.projectTrusted ?? true },
@@ -282,7 +287,6 @@ export async function createSubagentHarness(options: SubagentHarnessOptions = {}
     const services = await createAgentSessionServices({
       cwd,
       agentDir,
-      authStorage,
       settingsManager,
       resourceLoaderOptions: {
         noSkills: true,
@@ -290,7 +294,8 @@ export async function createSubagentHarness(options: SubagentHarnessOptions = {}
         noContextFiles: true,
       },
     });
-    const model = services.modelRegistry.find("faux", "faux-1");
+    await services.modelRuntime.setRuntimeApiKey("faux", "faux-key");
+    const model = services.modelRuntime.getModel("faux", "faux-1");
     if (!model) throw new Error("Faux model was not registered by the fixture extension");
     return {
       ...(await createAgentSessionFromServices({
