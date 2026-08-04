@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.5 — 2026-08-04
+
+- Fix a bare model id resolving to a provider without credentials: `model: "kimi-k3"` exists under four providers and picked whichever the catalog listed first, so the child died with `No API key found for moonshotai` while the configured `moonshotai-cn` sat right there. Model names now resolve through Pi's own `resolveCliModel`, and an unauthenticated match is replaced by the same model id from a configured provider.
+- Fix an unresolvable model name silently running the child on the parent's model. A name that matches nothing now fails the spawn with the reason.
+- Support the `:<thinking>` suffix in model names (e.g. `anthropic/claude-opus-4-5:high`), which previously resolved to nothing.
+
 ## 0.1.4 — 2026-08-04
 
 - Fix every `agents action=spawn` with a provider-qualified model failing with `Cannot read properties of undefined (reading 'find')`: Pi replaced the services-level `ModelRegistry` with `ModelRuntime`, so model resolution now uses `services.modelRuntime.getModel()` and `getModels()`.

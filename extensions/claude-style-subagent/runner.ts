@@ -14,6 +14,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { AgentConfig } from "./agents.ts";
+import { resolveSubagentModel } from "./model.ts";
 import {
   InstanceStore,
   SessionFileLock,
@@ -403,25 +404,16 @@ class SdkSubagentRun implements ManagedSubagentRun {
         },
       });
 
-      let model = undefined;
       const modelName = options.model ?? options.agent.model;
-      if (modelName) {
-        const [provider, ...rest] = modelName.split("/");
-        if (provider && rest.length > 0) model = services.modelRuntime.getModel(provider, rest.join("/"));
-        if (!model) {
-          for (const candidate of services.modelRuntime.getModels()) {
-            if (candidate.id === modelName || `${candidate.provider}/${candidate.id}` === modelName) { model = candidate; break; }
-          }
-        }
-      }
+      const resolved = modelName ? resolveSubagentModel(modelName, services.modelRuntime) : undefined;
 
       return {
         ...(await createAgentSessionFromServices({
           services,
           sessionManager,
           sessionStartEvent,
-          model,
-          thinkingLevel: normalizeThinkingLevel(options.thinking ?? options.agent.thinking),
+          model: resolved?.model,
+          thinkingLevel: normalizeThinkingLevel(options.thinking ?? options.agent.thinking) ?? resolved?.thinkingLevel,
           tools: allowTools ? uniqueStrings(allowTools) : undefined,
           excludeTools: excludeTools ? uniqueStrings(excludeTools) : undefined,
         })),

@@ -118,6 +118,38 @@ describe.sequential("agents tool through a real AgentSession", () => {
     await harness.callSubagent({ action: "kill", id: run.id });
   });
 
+  it("resolves a bare model id against configured providers", async () => {
+    const result = await harness.callSubagent({
+      action: "spawn",
+      agent: "echo",
+      model: "faux-2",
+      task: "bare-model",
+      wait: true,
+      waitSeconds: 5,
+      noSession: true,
+    });
+    const { run } = result.details as RunDetails;
+
+    expect(run.status).toBe("idle");
+    expect(run.model).toContain("faux-2");
+    await harness.callSubagent({ action: "kill", id: run.id });
+  });
+
+  it("refuses an unresolvable model instead of silently using the parent's", async () => {
+    const result = await harness.callSubagent({
+      action: "spawn",
+      agent: "echo",
+      model: "no-such-model-anywhere",
+      task: "unknown-model",
+      wait: true,
+      waitSeconds: 5,
+      noSession: true,
+    });
+
+    expect(result.isError).toBe(true);
+    expect(toolText(result)).toContain('Cannot resolve model "no-such-model-anywhere"');
+  });
+
   it("delivers a one-shot completion notification to the main session", async () => {
     const notification = await harness.waitFor(() => harness.session.messages.find((message) =>
       message.role === "custom" && message.customType === "subagent-plus"));
